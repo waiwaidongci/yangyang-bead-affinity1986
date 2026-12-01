@@ -6,6 +6,21 @@ from src.domain.contract import PRIMARY_OUTPUT, RESOURCE
 from src.enums import Verdict
 from src.errors import Problem
 from src.models import reviews, runs
+from src.models import samebead as blind_store
+
+
+def _blind_summary(conn, run_id):
+    holds = blind_store.run_holds(conn, run_id)
+    suspended = sorted(hold["exemplar_id"] for hold in holds if hold["status"] == "suspended")
+    return {
+        "holds": [
+            {"exemplar_id": hold["exemplar_id"], "status": hold["status"],
+             "reason": hold["reason"], "trigger_record_id": hold["trigger_record_id"]}
+            for hold in holds
+        ],
+        "suspended_exemplar_ids": suspended,
+        "acceptance_ready": not suspended,
+    }
 
 
 def publication(run_id):
@@ -14,6 +29,7 @@ def publication(run_id):
         if run is None:
             raise Problem(404, "run_missing", "Run was not found.")
         review = reviews.retrieve(conn, run_id)
+        blind = _blind_summary(conn, run_id)
     if review is None or review["verdict"] != Verdict.APPROVE:
         raise Problem(409, "release_not_approved", "Publication requires reviewer approval.")
     return {
@@ -25,6 +41,9 @@ def publication(run_id):
         "diagnostics": run["report"]["diagnostics"],
         "artifact": run["report"]["artifact"],
         "review": review,
+        # Signed reports read back exactly as approved; blind state is reported
+        # alongside so downstream can stop acceptance on suspended cards.
+        "blind": blind,
     }
 
 

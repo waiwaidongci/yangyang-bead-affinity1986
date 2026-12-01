@@ -30,6 +30,8 @@ def workflow():
         "observation": contract.Observation.model_json_schema(),
         "parameters": contract.Parameters.model_json_schema(),
         "handoff_rule": decision.RULE,
+        "late_records": f"/api/{contract.RESOURCE}/{{dataset_id}}/late-records",
+        "blind_recheck": "/api/runs/{run_id}/blind-recheck",
     }
 
 

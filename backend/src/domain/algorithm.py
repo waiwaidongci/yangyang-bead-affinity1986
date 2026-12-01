@@ -8,6 +8,7 @@ from sklearn.exceptions import ConvergenceWarning
 from sklearn.preprocessing import RobustScaler
 
 from src.domain.numeric import matrix, number
+from src.domain.split import split_indices
 
 
 SIGNALS = ("chroma", "red_green_ratio", "blue_green_ratio")
@@ -17,16 +18,14 @@ REFERENCE_LIMIT = 450
 def evaluate(rows, params):
     signals = matrix(rows, SIGNALS)
     # Reserve a deterministic random holdout so color-card order cannot select an entire color.
-    ordered = np.array(sorted(range(len(rows)), key=lambda i: rows[i]["id"]))
-    shuffled = np.random.default_rng(75).permutation(ordered)
-    heldout = shuffled[::5]
-    training = np.delete(shuffled, np.s_[::5])
+    training, heldout = split_indices([row["id"] for row in rows])
     # Affinity propagation builds dense pairwise messages. Bound the fit
     # sample while retaining assignments for all measured inventory beads.
     reference = training[:REFERENCE_LIMIT]
     if len(np.unique(signals[reference], axis=0)) < 5:
         raise ValueError("Select at least five distinct reference signatures for the color card.")
-    normalized = RobustScaler().fit(signals[reference]).transform(signals)
+    scaler = RobustScaler().fit(signals[reference])
+    normalized = scaler.transform(signals)
     similarity = -cdist(normalized[reference], normalized[reference], metric="sqeuclidean")
     preference = float(np.quantile(similarity[np.triu_indices(len(reference), k=1)], params.preference_rank))
     estimator = AffinityPropagation(affinity="precomputed", damping=0.85,
@@ -69,4 +68,46 @@ def evaluate(rows, params):
              "review": bool(distance > limit)}
             for index, (row, label, distance) in enumerate(zip(rows, assigned, nearest))
         ],
+        # Exact fit context so a later blind re-check can reuse the *original*
+        # representative beads and distance ruler instead of refitting.
+        "fit": {
+            "center": [float(value) for value in np.ravel(scaler.center_)],
+            "scale": [float(value) for value in np.ravel(scaler.scale_)],
+            "exemplars": [
+                {"id": rows[index]["id"],
+                 **dict(zip(SIGNALS, (float(value) for value in signals[index])))}
+                for index in exemplars
+            ],
+            "heldout_ids": [rows[index]["id"] for index in heldout],
+            "tolerance": float(limit),
+        },
     }
+
+
+def score_against_fit(fit, rows):
+    """Score late readings on an existing fit's exemplars and ruler.
+
+    Uses the original center/scale, representative beads and coverage line,
+    so a blind re-check cannot drift by refitting.  Returns records shaped like
+    ``evaluate``'s ``records`` but without ``is_exemplar`` noise.
+    """
+    if not rows:
+        return []
+    center = np.asarray(fit["center"], dtype=float)
+    scale = np.asarray(fit["scale"], dtype=float)
+    exemplar_rows = [
+        [exemplar[field] for field in SIGNALS] for exemplar in fit["exemplars"]
+    ]
+    exemplar_ids = [exemplar["id"] for exemplar in fit["exemplars"]]
+    signals = matrix(rows, SIGNALS)
+    normalized = (signals - center) / scale
+    normalized_exemplars = (np.asarray(exemplar_rows, dtype=float) - center) / scale
+    distances = cdist(normalized, normalized_exemplars)
+    label = distances.argmin(axis=1)
+    nearest = distances.min(axis=1)
+    tolerance = float(fit["tolerance"])
+    return [
+        {"id": row["id"], "exemplar_id": exemplar_ids[int(index)],
+         "swatch_distance": number(distance), "review": bool(distance > tolerance)}
+        for row, index, distance in zip(rows, label, nearest)
+    ]

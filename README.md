@@ -48,6 +48,17 @@ curl --fail http://127.0.0.1:18286/api/auth/login \
 按 `exemplar_id` 返回分组数量和复核数，可把 `group_totals` 中的键传给 `group` 取得组内分页。
 响应包含原始观测批次 SHA-256，便于下游追踪。
 
+## 迟到同珠复测与盲验恢复
+
+同一颗留样珠复测会换号：新读数以新 `id` 入账，再用 `same_as` 指回它重复的记录。原珠号始终不变，已签报告照原样回读；复测只进入新试算。
+
+1. 分析员向 `POST /api/bead-swatch-measurements/{dataset_id}/late-records` 登记迟到记录，体含 `name` 与 `rows`，每行 `id`、可选 `same_as`、`chroma`、两组反射比例及说明。重复入账同一条记录不会二次计入；独立补样不带 `same_as`。
+2. 迟到同珠记录入账后，凡盲验用到该珠的已批报告的对应色卡停用盲验（`blind_holds` 状态 `suspended`），`GET /api/runs/{id}/release` 的 `blind.suspended_exemplar_ids` 与 `blind.acceptance_ready` 反映此状态，来料停收该卡。
+3. 用独立留样补足原数量后，审核员向 `POST /api/runs/{id}/blind-recheck` 提交参与复核的 `record_ids` 与计算时读到的 `link_sequence`。复核沿用原代表珠与量尺（不重拟合），剔除与拟合珠同源的留样，同一颗珠多次读数按最大误差算一颗；独立留样补足原数量并全部过原误差线才恢复验收。
+4. 若计算后又有新迟到记录入账（`link_sequence` 前进），按旧同珠关系算出的复核被 `blind_check_stale` 拒绝，须按当前台账重算；补样重试不重复计入。
+
+迟到记录只影响新的 `POST /api/runs` 试算（报告带 `late_sequence` 与 `stale`）；`stale` 试算的批准被 `trial_invalidated` 拒绝。`GET /api/bead-swatch-measurements/{dataset_id}/blind-holds` 与 `GET /api/runs/{id}/blind-holds` 可查停验状态。
+
 ## 观测与算法
 
 每行均需提供批次内唯一的 `id`。范围、参数默认值和错误由 `/api/workflow` 与 API 共同约束。
